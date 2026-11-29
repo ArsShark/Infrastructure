@@ -10,3 +10,4 @@ resources:
   - auth-postgres.yaml
   - user-postgres.yaml
   - order-postgres.yaml
+  - payment-mongodb.yaml
