@@ -11,3 +11,5 @@ resources:
   - user-postgres.yaml
   - order-postgres.yaml
   - payment-mongodb.yaml
+  - kafka.yaml
+  - redis.yaml
