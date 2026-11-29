@@ -1,0 +1,116 @@
+# PostgreSQL of the Order Service: one StatefulSet with one pod and a volume, and a Service with the name
+# that the "docker" profile of the service uses (DB_HOST is set to it by the Deployment).
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: order-postgres
+  labels:
+    app.kubernetes.io/name: order-postgres
+    app.kubernetes.io/part-of: e-commerce
+    app.kubernetes.io/component: database
+spec:
+  serviceName: order-postgres
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: order-postgres
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: order-postgres
+        app.kubernetes.io/part-of: e-commerce
+        app.kubernetes.io/component: database
+    spec:
+      # Without this Kubernetes adds a variable for every Service of the namespace to the pod,
+      # for example REDIS_PORT=tcp://10.x.x.x:6379, which breaks applications that read their
+      # own REDIS_PORT.
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: postgres
+          image: postgres:18
+          imagePullPolicy: IfNotPresent
+          # The defaults of PostgreSQL are made for a server: a smaller cache and fewer connections
+          # fit the memory limit below (each application has a pool of 10 connections).
+          args: ["-c", "shared_buffers=64MB", "-c", "max_connections=50"]
+          ports:
+            - name: postgres
+              containerPort: 5432
+          env:
+            - name: POSTGRES_DB
+              valueFrom:
+                configMapKeyRef:
+                  name: app-config
+                  key: ORDER_DB_NAME
+            - name: POSTGRES_USER
+              valueFrom:
+                secretKeyRef:
+                  name: order-db
+                  key: username
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: order-db
+                  key: password
+          # Ready when a TCP connection works: "-h 127.0.0.1" matters because the temporary server of
+          # the first start listens only on a Unix socket. "$POSTGRES_USER" is expanded by the shell
+          # of the container (Kubernetes expands only the form "$(NAME)").
+          startupProbe:
+            exec:
+              command:
+                - sh
+                - -c
+                - pg_isready -h 127.0.0.1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"
+            periodSeconds: 3
+            failureThreshold: 40
+          readinessProbe:
+            exec:
+              command:
+                - sh
+                - -c
+                - pg_isready -h 127.0.0.1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 3
+          # A database is not restarted for a slow answer: only a closed port restarts it.
+          livenessProbe:
+            tcpSocket:
+              port: postgres
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 6
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              memory: 256Mi
+          volumeMounts:
+            # PostgreSQL 18+ images keep the data directory under /var/lib/postgresql/<major>/docker.
+            - name: data
+              mountPath: /var/lib/postgresql
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 1Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: order-postgres
+  labels:
+    app.kubernetes.io/name: order-postgres
+    app.kubernetes.io/part-of: e-commerce
+    app.kubernetes.io/component: database
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: order-postgres
+  ports:
+    - name: postgres
+      port: 5432
+      targetPort: postgres

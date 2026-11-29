@@ -1,0 +1,12 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: e-commerce
+
+# The Secrets that these workloads read (auth-db, user-db, order-db, payment-mongo-root,
+# payment-mongo-app) and the ConfigMaps (app-config, payment-mongo-init-script) must exist first:
+# scripts/New-Secrets.ps1 creates the Secrets, the config directory the ConfigMaps.
+resources:
+  - auth-postgres.yaml
+  - user-postgres.yaml
+  - order-postgres.yaml
