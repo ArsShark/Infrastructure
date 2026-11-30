@@ -44,7 +44,7 @@ jobs:
       - name: Render the kustomizations
         run: |
           kubectl version --client
-          for directory in k8s k8s/config k8s/data; do
+          for directory in k8s k8s/config k8s/data k8s/apps; do
             echo "rendering ${directory}"
             kubectl kustomize "${directory}" > /dev/null
           done
