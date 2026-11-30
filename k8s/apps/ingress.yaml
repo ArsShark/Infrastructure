@@ -1,0 +1,21 @@
+# The only way in from outside the cluster: every request under /api goes to the Gateway. Nothing
+# else is reachable: not /actuator, not /internal, not the key set of the Authentication Service.
+# No ingressClassName: the Ingress controller of minikube (the traefik addon) is the default class.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: api-gateway
+  labels:
+    app.kubernetes.io/name: api-gateway
+    app.kubernetes.io/part-of: e-commerce
+spec:
+  rules:
+    - http:
+        paths:
+          - path: /api
+            pathType: Prefix
+            backend:
+              service:
+                name: api-gateway
+                port:
+                  name: http

@@ -1,0 +1,124 @@
+# Orders and items. Asks the User Service for the owner, consumes the payment events of Kafka.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: order-service
+  labels:
+    app.kubernetes.io/name: order-service
+    app.kubernetes.io/part-of: e-commerce
+    app.kubernetes.io/component: application
+spec:
+  replicas: 1
+  # One replica and little memory: the old pod stops before the new one starts.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: order-service
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: order-service
+        app.kubernetes.io/part-of: e-commerce
+        app.kubernetes.io/component: application
+    spec:
+      # See data/redis.yaml: without this every pod receives a variable for every Service, for
+      # example REDIS_PORT=tcp://10.x.x.x:6379, which the User Service reads as its own port.
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: order-service
+          # Built with "docker build -t order-service:dev ." and loaded by scripts/Load-Images.ps1.
+          image: order-service:dev
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8083
+          env:
+            - name: SPRING_PROFILES_ACTIVE
+              value: "docker"
+            - name: DB_HOST
+              value: "order-postgres"
+            - name: DB_NAME
+              valueFrom:
+                configMapKeyRef:
+                  name: app-config
+                  key: ORDER_DB_NAME
+            - name: DB_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: order-db
+                  key: username
+            - name: DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: order-db
+                  key: password
+            - name: INTERNAL_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: internal-api-key
+                  key: INTERNAL_API_KEY
+            - name: AUTH_JWKS_URI
+              value: "http://authentication-service:8081/.well-known/jwks.json"
+            - name: USER_SERVICE_URI
+              value: "http://user-service:8082"
+            - name: JWT_ISSUER
+              valueFrom:
+                configMapKeyRef:
+                  name: app-config
+                  key: JWT_ISSUER
+            - name: KAFKA_BOOTSTRAP_SERVERS
+              value: "kafka:19092"
+          # The probes of Spring Boot Actuator. The startup probe gives the application up to 3
+          # minutes (Liquibase and a cold JVM on a small machine); until it passes the other two
+          # do not run. Liveness never looks at a store, readiness looks at the own database.
+          startupProbe:
+            httpGet:
+              path: /actuator/health/liveness
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 36
+          livenessProbe:
+            httpGet:
+              path: /actuator/health/liveness
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /actuator/health/readiness
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          # The JVM takes 75 percent of the limit for the heap (the Dockerfile).
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              memory: 640Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: order-service
+  labels:
+    app.kubernetes.io/name: order-service
+    app.kubernetes.io/part-of: e-commerce
+    app.kubernetes.io/component: application
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: order-service
+  ports:
+    - name: http
+      port: 8083
+      targetPort: http
