@@ -13,11 +13,16 @@
   data  postgres, mongo, redis and kafka
   apps  the five applications
   all   both (the default)
+
+.PARAMETER Only
+  Load only these images of the selected set, for example after a rebuild of one service:
+  .\Load-Images.ps1 -Set apps -Only user-service:dev
 #>
 [CmdletBinding()]
 param(
   [ValidateSet('data', 'apps', 'all')]
-  [string]$Set = 'all'
+  [string]$Set = 'all',
+  [string[]]$Only = @()
 )
 
 Set-StrictMode -Version Latest
@@ -35,6 +40,11 @@ if ($context -ne 'minikube') { throw "The current kubectl context is '$context',
 $wanted = @()
 if ($Set -eq 'data' -or $Set -eq 'all') { $wanted += $dataImages | ForEach-Object { @{ Name = $_; Always = $false } } }
 if ($Set -eq 'apps' -or $Set -eq 'all') { $wanted += $appImages | ForEach-Object { @{ Name = $_; Always = $true } } }
+
+if ($Only.Count -gt 0) {
+  $wanted = @($wanted | Where-Object { $Only -contains $_.Name })
+  if ($wanted.Count -eq 0) { throw 'None of the names in -Only is in the selected set.' }
+}
 
 $missing = @()
 foreach ($image in $wanted) {
