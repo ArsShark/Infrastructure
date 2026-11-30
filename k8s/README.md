@@ -2,8 +2,7 @@
 
 The whole system on a local Kubernetes cluster (minikube). The manifests are plain Kubernetes YAML
 put together with Kustomize, which is part of `kubectl`: nothing else has to be installed. This
-page describes the data layer, which is what exists so far; the applications and the Ingress are
-added by the next pull request.
+page describes all of it: the data layer, the five applications and the Ingress.
 
 ## Contents
 
@@ -12,9 +11,10 @@ added by the next pull request.
 | `namespace.yaml` | The namespace `e-commerce` |
 | `config/` | The ConfigMaps: `app-config` (the settings that are not secret) and `payment-mongo-init-script` |
 | `data/` | The data layer: three PostgreSQL databases, MongoDB, Kafka and Redis, each with its Service |
+| `apps/` | The five applications (a Deployment and a Service each) and the Ingress |
 | `scripts/New-Secrets.ps1` | Creates the Secrets from the `.env` file of Docker Compose |
 | `scripts/Load-Images.ps1` | Loads the images from the local Docker into minikube |
-| `scripts/Deploy.ps1` | Applies a stage of the manifests and waits until the pods are ready |
+| `scripts/Deploy.ps1` | Applies a stage (`data`, `apps` or `all`) and waits until it is ready |
 
 ## One name for everything
 
@@ -115,6 +115,99 @@ The names of the Services resolve from every pod of the namespace, for example
 `kubectl run -n e-commerce --rm -it --restart=Never --image=busybox:1.37 probe -- nslookup kafka`
 (this pulls an image that is not loaded, so it needs the internet).
 
+## Deploy the applications
+
+The images of the applications are built from the repositories of the services and loaded from the
+local Docker, like the ones of the data layer. Build each one in the root of its repository, from
+the branch that has the probes (the manifests probe `/actuator/health/...`):
+
+```powershell
+docker build -t api-gateway:dev .              # ApiGateway
+docker build -t authentication-service:dev .   # AuthenticationService
+docker build -t user-service:dev .             # UserService
+docker build -t order-service:dev .            # OrderService
+docker build -t payment-service:dev .          # PaymentService
+```
+
+Then, from the root of this repository:
+
+```powershell
+.\k8s\scripts\Load-Images.ps1 -Set apps
+.\k8s\scripts\Deploy.ps1 -Stage apps
+```
+
+`Deploy.ps1` checks that the Secrets, the data layer and the images are there, applies `apps/` and
+waits until every Deployment is available (a cold start of five JVMs takes two to four minutes).
+`-Stage all`, the default, runs the data layer and then the applications in one command.
+
+Five more pods, `1/1 Running`, and the Ingress `api-gateway`. The Ingress controller (the
+`traefik` addon) listens on the port 80 of the cluster; on Windows with the Docker driver that port
+is reachable only through a tunnel, which has to stay open in its own window **as administrator**:
+
+```powershell
+minikube tunnel
+```
+
+```powershell
+curl.exe --noproxy "*" -i http://localhost/api/users/1
+curl.exe --noproxy "*" -i http://localhost/actuator/health/liveness
+```
+
+The first is `401 Authentication is required` (the request went through the Ingress and the
+Gateway). The second is `404 page not found` of the Ingress: only `/api` is routed, so the probes
+of the Gateway are not reachable from outside. Then run the collection of the Gateway repository
+with the environment `postman/ApiGateway_kubernetes_environment.json`: 102 requests, 227 checks,
+the same as against Compose; only `baseUrl` is `http://localhost`.
+
+### After a change of a service
+
+```powershell
+docker build -t user-service:dev .
+.\k8s\scripts\Load-Images.ps1 -Set apps -Only user-service:dev
+kubectl rollout restart deployment/user-service -n e-commerce
+kubectl rollout status deployment/user-service -n e-commerce
+```
+
+A changed Secret or ConfigMap is read only when a pod starts: restart the Deployments that use it.
+
+### Use the images of GHCR instead
+
+The CI of every service publishes `ghcr.io/arsshark/<name>` (packages must be public). Kustomize
+can swap the images without editing the manifests; add to `apps/kustomization.yaml`:
+
+```yaml
+images:
+  - name: user-service
+    newName: ghcr.io/arsshark/userservice
+    newTag: latest
+```
+
+(and the same for the other four: `apigateway`, `authenticationservice`, `orderservice`,
+`paymentservice`). Then the cluster needs the internet at the start, and `imagePullPolicy:
+IfNotPresent` keeps an image that is already in the node; use a `sha-<commit>` tag, not `latest`,
+for a reproducible state.
+
+## The whole demo, from a cold machine
+
+```powershell
+docker desktop status                         # must be "running"; if it is stuck, see Troubleshooting
+minikube start
+.\k8s\scripts\Deploy.ps1                      # data and applications; safe to repeat
+minikube tunnel                               # in a second window as administrator, leave it open
+kubectl get pods -n e-commerce                # 11 pods, all Running 1/1
+kubectl top pods -n e-commerce
+```
+
+Then Postman with the Kubernetes environment. Things worth showing:
+
+```powershell
+kubectl describe deployment user-service -n e-commerce | Select-String "Liveness|Readiness|Startup"
+kubectl get endpoints -n e-commerce           # a Service lists only ready pods
+kubectl scale statefulset user-postgres -n e-commerce --replicas=0
+kubectl get pods -n e-commerce -w             # user-service becomes 0/1 (not ready) but is not restarted
+kubectl scale statefulset user-postgres -n e-commerce --replicas=1
+```
+
 ## Decisions, and why
 
 - **`enableServiceLinks: false` in every pod.** Kubernetes adds a variable for every Service of
@@ -139,6 +232,15 @@ The names of the Services resolve from every pod of the namespace, for example
 - **The names of the ConfigMaps have no hash suffix** (`generatorOptions`), because the data layer
   and the applications are applied by separate commands and a hash would not reach the other one.
   A changed value needs `kubectl rollout restart` of the workloads that read it.
+- **Applications:** `Recreate` instead of a rolling update (one replica and little memory: the old pod
+  stops before the new one starts); a startup probe of up to 3 minutes, so a slow first start is not
+  a restart loop; liveness never looks at a store, readiness looks at the own database (see the
+  README of each service). Memory: a request of 256 MiB and a limit of 640 MiB (512 MiB for the
+  Gateway) each; the JVM takes 75 percent of the limit for the heap (the Dockerfile).
+- **Images are `name:dev` and never pulled**, so the cluster works without the internet and with the
+  code of the branch that is checked out, not of `latest` on GHCR.
+- **Ingress: `/api` only.** The Gateway answers on its own port for the probes as well; routing
+  only `/api` keeps `/actuator` (and anything else) inside the cluster.
 - **Secrets from `.env`, not from files in Git.** The script takes the quoting rules of Compose (a
   value in single quotes is taken as it is).
 
@@ -152,6 +254,11 @@ The names of the Services resolve from every pod of the namespace, for example
 | `payment-mongodb-0` is ready but the application cannot log in | The init script runs only on the first start of an empty volume. After a change of the passwords delete the volume: `kubectl delete statefulset payment-mongodb -n e-commerce` and `kubectl delete pvc data-payment-mongodb-0 -n e-commerce`, then apply again |
 | A database ignores the new password | PostgreSQL reads `POSTGRES_PASSWORD` only for an empty volume: delete the PVC (`data-<name>-0`) the same way |
 | `kubectl` hangs or says it cannot connect | The cluster is stopped: `minikube start` |
+| An application pod is `CrashLoopBackOff` | `kubectl logs <pod> -n e-commerce --tail=80` (and `--previous`). Usual causes: a wrong password in `.env` after the volume was created (`New-Secrets.ps1` changed it, the database kept the old one: see above), a missing `JWT_PRIVATE_KEY`, `OOMKilled` in `kubectl describe pod` (raise the memory limit) |
+| An application pod is `Running` but `0/1` for a long time | The readiness probe fails: `kubectl describe pod <pod> -n e-commerce` shows the answer; `/actuator/health/readiness` is 503 when the own database does not answer |
+| Every request through the Ingress is 401 | The services cannot reach the key set of the Authentication Service (`authentication-service:8081`) or the issuer differs; look for `A token could not be verified` in the log of the service |
+| `http://localhost/...` does not answer | `minikube tunnel` is not running (administrator window), or another program uses port 80 (`netstat -ano \| findstr ":80 "`) |
+| A pod does not start after `minikube start` | Wait: the data layer comes first, the applications retry. `kubectl get pods -n e-commerce -w` |
 | `docker` hangs, Docker Desktop stays "starting" and `wsl -l -v` shows `docker-desktop` `Stopped` | Docker Desktop is stuck (it waits for its own service for hours). Nothing is running in it, so stop it hard, from PowerShell as administrator, then start it again: see below |
 
 Restart a stuck Docker Desktop (as administrator; only when no container has to be kept running):
