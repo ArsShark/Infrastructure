@@ -93,12 +93,17 @@ minute.
 
 ```powershell
 kubectl get pods,svc,pvc -n e-commerce
-kubectl exec -n e-commerce statefulset/auth-postgres -- sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "select 1"'
-kubectl exec -n e-commerce statefulset/payment-mongodb -- sh -c 'mongosh --quiet -u "$MONGO_APP_USERNAME" -p "$MONGO_APP_PASSWORD" --authenticationDatabase admin --eval "db.adminCommand({ping: 1})"'
+'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "select 1"' | kubectl exec -i -n e-commerce statefulset/auth-postgres -- sh
+'mongosh --quiet -u "$MONGO_APP_USERNAME" -p "$MONGO_APP_PASSWORD" --authenticationDatabase admin --eval "db.adminCommand({ping: 1})"' | kubectl exec -i -n e-commerce statefulset/payment-mongodb -- sh
 kubectl exec -n e-commerce statefulset/kafka -- /opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:19092
 kubectl exec -n e-commerce deploy/redis -- redis-cli ping
 kubectl top pods -n e-commerce
 ```
+
+The two commands with a quoted script go through a pipe on purpose: Windows PowerShell 5.1 strips
+the double quotes from the arguments of a native program, which breaks `--eval "db.adminCommand(...)"`
+with `Syntax error: "(" unexpected`. A script that is read from the standard input of `sh` reaches
+the container as it is, and the variables are expanded by the shell of the container.
 
 Expected: three PVCs `Bound` for the databases and one each for MongoDB and Kafka (five in all);
 `select 1` returns one row; the MongoDB command prints `ok: 1` (so the init script created the
