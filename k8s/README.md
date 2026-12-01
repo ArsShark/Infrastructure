@@ -150,14 +150,16 @@ minikube tunnel
 
 ```powershell
 curl.exe --noproxy "*" -i http://localhost/api/users/1
+curl.exe --noproxy "*" -i http://localhost/actuator/env
 curl.exe --noproxy "*" -i http://localhost/actuator/health/liveness
 ```
 
-The first is `401 Authentication is required` (the request went through the Ingress and the
-Gateway). The second is `404 page not found` of the Ingress: only `/api` is routed, so the probes
-of the Gateway are not reachable from outside. Then run the collection of the Gateway repository
-with the environment `postman/ApiGateway_kubernetes_environment.json`: 102 requests, 227 checks,
-the same as against Compose; only `baseUrl` is `http://localhost`.
+The first two are `401 Authentication is required`: the requests went through the Ingress to the
+Gateway, which is closed by default. The third is `200 {"status":"UP"}`, the liveness probe of
+the Gateway itself (it needs no token, because the kubelet has none, and says nothing else).
+Then run the collection of the Gateway repository with the environment
+`postman/ApiGateway_kubernetes_environment.json`: 102 requests, 227 checks, the same as against
+Compose; only `baseUrl` is `http://localhost`.
 
 ### After a change of a service
 
@@ -239,8 +241,12 @@ kubectl scale statefulset user-postgres -n e-commerce --replicas=1
   Gateway) each; the JVM takes 75 percent of the limit for the heap (the Dockerfile).
 - **Images are `name:dev` and never pulled**, so the cluster works without the internet and with the
   code of the branch that is checked out, not of `latest` on GHCR.
-- **Ingress: `/api` only.** The Gateway answers on its own port for the probes as well; routing
-  only `/api` keeps `/actuator` (and anything else) inside the cluster.
+- **Ingress: every path goes to the Gateway.** Like the published port 8080 of the Compose setup:
+  the Gateway is closed by default and is the one that decides, so the same Postman collection,
+  including its checks of `/internal`, the key set and the other closed paths, runs in both setups
+  (an Ingress that routed only `/api` would answer 404 itself and the checks would test the
+  Ingress, not the Gateway). The price: the two probe paths of the Gateway are reachable from
+  outside; they answer only `{"status":"UP"}` or a failure.
 - **Secrets from `.env`, not from files in Git.** The script takes the quoting rules of Compose (a
   value in single quotes is taken as it is).
 

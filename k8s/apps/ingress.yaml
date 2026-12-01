@@ -1,6 +1,9 @@
-# The only way in from outside the cluster: every request under /api goes to the Gateway. Nothing
-# else is reachable: not /actuator, not /internal, not the key set of the Authentication Service.
-# No ingressClassName: the Ingress controller of minikube (the traefik addon) is the default class.
+# The only way in from outside the cluster: every request goes to the Gateway, as it does with the
+# published port 8080 in the Compose setup. The Gateway is closed by default and decides what is
+# reachable: /api/... with its own rules, the two probe paths of Actuator, and nothing else
+# (/internal, the key set and every other path are 401 or 403). The same Postman collection checks
+# this in both setups. No ingressClassName: the Ingress controller of minikube (the traefik addon)
+# is the default class.
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
@@ -12,7 +15,7 @@ spec:
   rules:
     - http:
         paths:
-          - path: /api
+          - path: /
             pathType: Prefix
             backend:
               service:
