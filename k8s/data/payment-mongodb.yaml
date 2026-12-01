@@ -1,0 +1,127 @@
+# MongoDB of the Payment Service. The image creates the administrator on the first start of an
+# empty volume, and the init script (a ConfigMap) creates the user of the application with a role
+# of readWrite plus collMod on the one database. Changing a value of the Secrets later changes
+# nothing in MongoDB: delete the volume to start again.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: payment-mongodb
+  labels:
+    app.kubernetes.io/name: payment-mongodb
+    app.kubernetes.io/part-of: e-commerce
+    app.kubernetes.io/component: database
+spec:
+  serviceName: payment-mongodb
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: payment-mongodb
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: payment-mongodb
+        app.kubernetes.io/part-of: e-commerce
+        app.kubernetes.io/component: database
+    spec:
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: mongodb
+          image: mongo:8
+          imagePullPolicy: IfNotPresent
+          # A small cache of WiredTiger: the default takes half of the memory of the machine.
+          args: ["--wiredTigerCacheSizeGB", "0.25"]
+          ports:
+            - name: mongodb
+              containerPort: 27017
+          env:
+            - name: MONGO_INITDB_ROOT_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: payment-mongo-root
+                  key: username
+            - name: MONGO_INITDB_ROOT_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: payment-mongo-root
+                  key: password
+            - name: MONGO_APP_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: payment-mongo-app
+                  key: username
+            - name: MONGO_APP_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: payment-mongo-app
+                  key: password
+            - name: MONGO_APP_DATABASE
+              valueFrom:
+                configMapKeyRef:
+                  name: app-config
+                  key: PAYMENT_DB_NAME
+          # A TCP connection to the address of the pod works only for the final server: the
+          # temporary server of the first start (it runs the init script) listens on localhost
+          # only. A "mongosh" command per probe would cost much more CPU and memory.
+          startupProbe:
+            tcpSocket:
+              port: mongodb
+            periodSeconds: 3
+            failureThreshold: 40
+          readinessProbe:
+            tcpSocket:
+              port: mongodb
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 3
+          livenessProbe:
+            tcpSocket:
+              port: mongodb
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 6
+          resources:
+            requests:
+              cpu: 50m
+              memory: 256Mi
+            limits:
+              memory: 512Mi
+          volumeMounts:
+            - name: data
+              mountPath: /data/db
+            # The image runs every script of this directory once, on the first start of an empty
+            # volume. One file with subPath keeps the rest of the directory as the image made it.
+            - name: init-script
+              mountPath: /docker-entrypoint-initdb.d/01-create-app-user.js
+              subPath: 01-create-app-user.js
+              readOnly: true
+      volumes:
+        - name: init-script
+          configMap:
+            name: payment-mongo-init-script
+            defaultMode: 0444
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 1Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: payment-mongodb
+  labels:
+    app.kubernetes.io/name: payment-mongodb
+    app.kubernetes.io/part-of: e-commerce
+    app.kubernetes.io/component: database
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: payment-mongodb
+  ports:
+    - name: mongodb
+      port: 27017
+      targetPort: mongodb

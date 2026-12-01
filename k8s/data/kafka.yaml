@@ -1,0 +1,128 @@
+# One Kafka broker in KRaft mode (this one process is the broker and the controller, there is no
+# ZooKeeper): the same image and settings as the Compose file, with these differences.
+#   - The controller of the quorum is addressed as localhost. In the Compose file the name "kafka"
+#     always resolves, but a Service sends traffic only to READY pods: the broker would have to
+#     become ready before it can reach its own controller through the Service.
+#   - The data has a volume: the applications declare their topics only when they start, so a
+#     broker that lost its topics would stay without them until the next restart of the applications.
+#   - The heap is limited (the default of the scripts is 1 GB).
+# The topics are declared by the applications (Payment: payment-events; Order: payment-events and
+# its dead letter topic); the broker creates none by itself.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: kafka
+  labels:
+    app.kubernetes.io/name: kafka
+    app.kubernetes.io/part-of: e-commerce
+    app.kubernetes.io/component: broker
+spec:
+  serviceName: kafka
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: kafka
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: kafka
+        app.kubernetes.io/part-of: e-commerce
+        app.kubernetes.io/component: broker
+    spec:
+      # Essential here: the image reads EVERY variable that starts with KAFKA_ into the broker
+      # configuration, and the Service named "kafka" would add KAFKA_PORT and others.
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 60
+      containers:
+        - name: kafka
+          image: apache/kafka:4.2.0
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: internal
+              containerPort: 19092
+          env:
+            - name: KAFKA_NODE_ID
+              value: "1"
+            - name: CLUSTER_ID
+              value: "4L6g3nShT-eMCtK--X86sw"
+            - name: KAFKA_PROCESS_ROLES
+              value: "broker,controller"
+            - name: KAFKA_LISTENERS
+              value: "CONTROLLER://:9093,INTERNAL://:19092"
+            - name: KAFKA_ADVERTISED_LISTENERS
+              value: "INTERNAL://kafka:19092"
+            - name: KAFKA_LISTENER_SECURITY_PROTOCOL_MAP
+              value: "CONTROLLER:PLAINTEXT,INTERNAL:PLAINTEXT"
+            - name: KAFKA_INTER_BROKER_LISTENER_NAME
+              value: "INTERNAL"
+            - name: KAFKA_CONTROLLER_LISTENER_NAMES
+              value: "CONTROLLER"
+            - name: KAFKA_CONTROLLER_QUORUM_VOTERS
+              value: "1@localhost:9093"
+            - name: KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR
+              value: "1"
+            - name: KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR
+              value: "1"
+            - name: KAFKA_TRANSACTION_STATE_LOG_MIN_ISR
+              value: "1"
+            - name: KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS
+              value: "0"
+            - name: KAFKA_AUTO_CREATE_TOPICS_ENABLE
+              value: "false"
+            - name: KAFKA_LOG_DIRS
+              value: "/var/lib/kafka/data"
+            - name: KAFKA_HEAP_OPTS
+              value: "-Xmx384m -Xms384m"
+          # A TCP connection is enough and cheap; the script "kafka-broker-api-versions.sh" of the
+          # Compose file starts a JVM for every probe.
+          startupProbe:
+            tcpSocket:
+              port: internal
+            periodSeconds: 5
+            failureThreshold: 36
+          readinessProbe:
+            tcpSocket:
+              port: internal
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          livenessProbe:
+            tcpSocket:
+              port: internal
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 6
+          resources:
+            requests:
+              cpu: 100m
+              memory: 512Mi
+            limits:
+              memory: 768Mi
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/kafka/data
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 1Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: kafka
+  labels:
+    app.kubernetes.io/name: kafka
+    app.kubernetes.io/part-of: e-commerce
+    app.kubernetes.io/component: broker
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: kafka
+  ports:
+    - name: internal
+      port: 19092
+      targetPort: internal

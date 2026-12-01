@@ -29,3 +29,40 @@ jobs:
       # secret. It starts nothing and pulls nothing; --quiet keeps the values out of the log.
       - name: Validate docker-compose.yml
         run: docker compose --env-file .env.example config --quiet
+
+  kubernetes:
+    name: Render the Kubernetes manifests
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@v7
+
+      # Renders every kustomization that is applied on its own. Nothing is sent to a cluster: the
+      # check finds a broken reference between files, a wrong field name of kustomize and invalid
+      # YAML.
+      - name: Render the kustomizations
+        run: |
+          kubectl version --client
+          for directory in k8s k8s/config k8s/data k8s/apps; do
+            echo "rendering ${directory}"
+            kubectl kustomize "${directory}" > /dev/null
+          done
+
+      # The script that creates the MongoDB user exists twice: as an inline config of the Compose
+      # file and as a file for the ConfigMap. Both are copies of the script of the PaymentService
+      # repository, and neither may have a dollar sign (Compose would interpolate it).
+      - name: Check that the MongoDB init script is the same in Compose and in the cluster
+        run: |
+          docker compose --env-file .env.example config --format json > "${RUNNER_TEMP}/compose.json"
+          COMPOSE_JSON="${RUNNER_TEMP}/compose.json" python3 - <<'PYTHON'
+          import json
+          import os
+          compose = json.load(open(os.environ["COMPOSE_JSON"]))
+          inline = compose["configs"]["payment_mongo_init_script"]["content"]
+          path = "k8s/config/mongo-init/01-create-app-user.js"
+          copy = open(path).read()
+          assert "$" not in copy, "the script has a dollar sign"
+          assert inline.rstrip() == copy.rstrip(), "the inline config of Compose and " + path + " differ"
+          print("the two copies are the same")
+          PYTHON

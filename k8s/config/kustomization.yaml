@@ -1,0 +1,34 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: e-commerce
+
+# The names of the ConfigMaps stay stable (no hash suffix): the data layer and the applications are
+# applied by separate "kubectl apply -k" commands, and a hash would not reach the other one. The
+# price: a changed value is not rolled out by itself, restart the workloads that read it
+# ("kubectl rollout restart").
+generatorOptions:
+  disableNameSuffixHash: true
+  labels:
+    app.kubernetes.io/part-of: e-commerce
+
+configMapGenerator:
+  # The settings of the applications that are not secret. The same names and defaults as the
+  # variables of .env.example. Change a value here to override it.
+  - name: app-config
+    literals:
+      - AUTH_DB_NAME=auth_service_db
+      - USER_DB_NAME=user_service_db
+      - ORDER_DB_NAME=order_service_db
+      - PAYMENT_DB_NAME=payment_service_db
+      - JWT_ISSUER=authentication-service
+      - JWT_ACCESS_TTL=PT15M
+      - JWT_REFRESH_TTL=P7D
+      - CACHE_USERS_TTL=10m
+      - RANDOM_API_URI=https://www.random.org
+  # The script that creates the MongoDB user of the Payment Service on the first start. A copy of
+  # the inline config of docker-compose.yml (CI compares them), which copies the script of the
+  # PaymentService repository. It must have no dollar sign.
+  - name: payment-mongo-init-script
+    files:
+      - mongo-init/01-create-app-user.js

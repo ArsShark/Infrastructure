@@ -13,8 +13,8 @@ here, every application is an image that its CI pipeline publishes to GHCR.
 |---|---|
 | `docker-compose.yml` | The whole system: the API Gateway, the Authentication Service, the User Service, the Order Service and the Payment Service, three PostgreSQL databases, MongoDB, Redis and a Kafka broker |
 | `.env.example` | The variables of the Compose file with placeholders; copy it to `.env` |
-| `.github/workflows/ci.yml` | Validates the Compose file on every push and pull request |
-| `k8s/` | The Kubernetes manifests (not there yet: the Kubernetes task) |
+| `.github/workflows/ci.yml` | Validates the Compose file and renders the Kubernetes manifests on every push and pull request |
+| `k8s/` | The Kubernetes manifests for minikube, and the scripts that deploy them: see [`k8s/README.md`](k8s/README.md) |
 
 The Gateway routes `/api/payments/**` to the Payment Service (the ApiGateway pull request
 `feature/payment-gateway-routes`). The image `latest` of the Gateway on GHCR has that route only

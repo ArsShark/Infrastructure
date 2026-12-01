@@ -1,0 +1,10 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# The whole system. The parts can also be applied one by one (see README.md): the namespace and
+# the Secrets come first, then config, data and apps.
+resources:
+  - namespace.yaml
+  - config
+  - data
+  - apps
